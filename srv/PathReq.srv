@@ -1,6 +1,0 @@
-int64 waypoints
-int64 trayectory_type
-bool  forward
-int64 yaw 
----
-bool success

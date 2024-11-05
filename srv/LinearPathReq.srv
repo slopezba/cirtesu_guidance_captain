@@ -1,0 +1,13 @@
+# request fields
+int64 waypoints
+bool  forward
+float64 x_origin
+float64 y_origin
+float64 z_origin
+float64 x_goal
+float64 y_goal
+float64 z_goal
+float64 yaw
+float64 tolerance_distance
+---
+bool success
