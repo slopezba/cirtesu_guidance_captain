@@ -16,15 +16,11 @@ find_package(bluerov_mav2ros REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(tf2 REQUIRED) 
 find_package(tf2_geometry_msgs REQUIRED)
+find_package(rclcpp_action REQUIRED)
+find_package(cirtesu_msg REQUIRED)
+find_package(std_srvs REQUIRED)
+find_package(sensor_msgs REQUIRED)
 
-# Generar los archivos de servicio
-rosidl_generate_interfaces(${PROJECT_NAME}
-  "srv/Mode.srv"
-  "srv/LinearPathReq.srv"
-  DEPENDENCIES std_msgs
-)
-
-ament_export_dependencies(rosidl_default_runtime)
 
 include_directories(include)
 include_directories(config)
@@ -32,20 +28,28 @@ include_directories(config)
 
 # Compilar el código en C++
 add_library(path_generator src/path_generator.cpp)
-ament_target_dependencies(path_generator rclcpp geometry_msgs nav_msgs tf2)
+
+# Instalar archivos de lanzamiento
+install(DIRECTORY launch/
+        DESTINATION share/${PROJECT_NAME}/launch)
+
 
 add_executable(guidance src/guidance.cpp src/path_generator.cpp)
+add_executable(follow_path src/follow_path.cpp)
+add_executable(stabilize src/stabilize.cpp)
 
-rosidl_get_typesupport_target(cpp_typesupport_target
-  ${PROJECT_NAME} rosidl_typesupport_cpp)
 
-target_link_libraries(guidance "${cpp_typesupport_target}")
+target_link_libraries(guidance)
+target_link_libraries(follow_path)
+target_link_libraries(stabilize)
 
-ament_target_dependencies(guidance rclcpp std_msgs geometry_msgs bluerov_mav2ros nav_msgs tf2)
+ament_target_dependencies(guidance rclcpp std_msgs geometry_msgs bluerov_mav2ros nav_msgs tf2 cirtesu_msg std_srvs rclcpp_action)
+ament_target_dependencies(path_generator rclcpp geometry_msgs nav_msgs tf2)
+ament_target_dependencies(follow_path rclcpp rclcpp_action std_msgs geometry_msgs nav_msgs tf2 cirtesu_msg tf2_ros tf2_geometry_msgs)
+ament_target_dependencies(stabilize rclcpp rclcpp_action std_msgs geometry_msgs cirtesu_msg sensor_msgs tf2)
 
 
 # Instalación del ejecutable
-install(TARGETS guidance
-  DESTINATION lib/${PROJECT_NAME})
+install(TARGETS guidance follow_path stabilize DESTINATION lib/${PROJECT_NAME})
 
 ament_package()

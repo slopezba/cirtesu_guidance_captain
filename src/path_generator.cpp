@@ -7,7 +7,7 @@
 nav_msgs::msg::Path generate_linear_path(double x_start, double y_start, double z_start, 
                                          double x_end, double y_end, double z_end, int num_points, double yaw, bool forward) {
     nav_msgs::msg::Path path_msg;
-    path_msg.header.frame_id = "map";
+    path_msg.header.frame_id = "world_ned";
     path_msg.header.stamp = rclcpp::Clock().now();
     double dx = x_end - x_start;
     double dy = y_end - y_start;

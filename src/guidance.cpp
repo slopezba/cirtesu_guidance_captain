@@ -1,31 +1,32 @@
 #include "rclcpp/rclcpp.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp" 
-#include "cirtesu_guidance_captain/srv/linear_path_req.hpp"
-#include "cirtesu_guidance_captain/srv/mode.hpp"
+#include "cirtesu_msg/srv/linear_path_req.hpp"
+#include "cirtesu_msg/srv/mode.hpp"
 #include "bluerov_mav2ros/srv/set_mode.hpp"
 #include "path_generator.hpp"
 #include <nav_msgs/msg/path.hpp>
+#include <std_srvs/srv/trigger.hpp>
+#include "cirtesu_msg/action/follow_path.hpp"
+#include <rclcpp_action/rclcpp_action.hpp>
 
 class Guidance : public rclcpp::Node {
 public:
-    Guidance() : Node("Guidance") {
+    Guidance() : Node("guidance") {
         // Inicializar servicios
-        mode_ = this->create_service<cirtesu_guidance_captain::srv::Mode>(
+        trigger_ = this->create_service<std_srvs::srv::Trigger>(
+            "start_follow_path", std::bind(&Guidance::handle_trigger_follow_path, this, std::placeholders::_1, std::placeholders::_2));
+            
+        mode_ = this->create_service<cirtesu_msg::srv::Mode>(
             "set_mode", std::bind(&Guidance::handle_set_mode, this, std::placeholders::_1, std::placeholders::_2));
 
-        linear_path_req_ = this->create_service<cirtesu_guidance_captain::srv::LinearPathReq>(
+        linear_path_req_ = this->create_service<cirtesu_msg::srv::LinearPathReq>(
             "plan_linear_path", std::bind(&Guidance::handle_linear_plan_path, this, std::placeholders::_1, std::placeholders::_2));
 
-        // Inicializar suscripciones
-        path_origin_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
-            "path_origin", 10, std::bind(&Guidance::origin_callback_pose, this, std::placeholders::_1));
-
-        path_goal_ = this->create_subscription<geometry_msgs::msg::PoseStamped>(
-            "path_goal", 10, std::bind(&Guidance::goal_callback_pose, this, std::placeholders::_1));
-
-        mav2ros_ = this->create_client<bluerov_mav2ros::srv::SetMode>("/bluerov/setmode");
+        mav2ros_ = this->create_client<bluerov_mav2ros::srv::SetMode>("setmode");
         
-        path_publisher_ = this->create_publisher<nav_msgs::msg::Path>("path_topic", 10);
+        path_publisher_ = this->create_publisher<nav_msgs::msg::Path>("path", 10);
+
+        action_client_ = rclcpp_action::create_client<cirtesu_msg::action::FollowPath>(this, "follow_path");
 
         
 
@@ -34,6 +35,7 @@ public:
     }
 
 private:
+    nav_msgs::msg::Path path_msg;
     bool change_mode(const std::string& command) {
         auto request = std::make_shared<bluerov_mav2ros::srv::SetMode::Request>();
         if (command == "manual") {
@@ -77,66 +79,70 @@ private:
     }
     
     // Métodos para manejar cada servicio
+    void handle_trigger_follow_path(const std::shared_ptr<std_srvs::srv::Trigger::Request> request,
+                        std::shared_ptr<std_srvs::srv::Trigger::Response> response) {
+        // Esperar a que el servidor de acción esté disponible
+        if (!action_client_->wait_for_action_server(std::chrono::seconds(3))) {
+            RCLCPP_ERROR(this->get_logger(), "Servidor de acción follow_path no disponible.");
+            response->success = false;
+            response->message = "Error: Servidor de acción no disponible.";
+            return;
+        }
+
+        // Definir el objetivo del path
+        auto goal_msg = cirtesu_msg::action::FollowPath::Goal();
+        goal_msg.path = path_msg;
+
+        RCLCPP_INFO(this->get_logger(), "Enviando objetivo de path al servidor de acción follow_path...");
+
+        // Enviar el objetivo y definir los callbacks
+        auto send_goal_options = rclcpp_action::Client<cirtesu_msg::action::FollowPath>::SendGoalOptions();
+        send_goal_options.result_callback = 
+            std::bind(&Guidance::result_callback, this, std::placeholders::_1);
+
+        action_client_->async_send_goal(goal_msg, send_goal_options);
+
+        // Responder al servicio de Trigger
+        response->success = true;
+        response->message = "Acción follow_path iniciada.";
+    }
+    void result_callback(const rclcpp_action::ClientGoalHandle<cirtesu_msg::action::FollowPath>::WrappedResult & result) {
+        if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
+            RCLCPP_INFO(this->get_logger(), "El robot completó el seguimiento del path.");
+        } else {
+            RCLCPP_ERROR(this->get_logger(), "Error en el seguimiento del path.");
+        }
+    }
+
     void handle_set_mode(
-        const std::shared_ptr<cirtesu_guidance_captain::srv::Mode::Request> request,
-        std::shared_ptr<cirtesu_guidance_captain::srv::Mode::Response> response)  {
+        const std::shared_ptr<cirtesu_msg::srv::Mode::Request> request,
+        std::shared_ptr<cirtesu_msg::srv::Mode::Response> response)  {
 
         RCLCPP_INFO(this->get_logger(), "Received request to set mode: %s", request->mode.c_str());
         bool success_change_mode=change_mode(request->mode);
         response->success = success_change_mode;
     }
 
-    void handle_linear_plan_path(const std::shared_ptr<cirtesu_guidance_captain::srv::LinearPathReq::Request> request,
-                         std::shared_ptr<cirtesu_guidance_captain::srv::LinearPathReq::Response> response) {
+    void handle_linear_plan_path(const std::shared_ptr<cirtesu_msg::srv::LinearPathReq::Request> request,
+                         std::shared_ptr<cirtesu_msg::srv::LinearPathReq::Response> response) {
         // Implementar la lógica del servicio 2
         RCLCPP_INFO(this->get_logger(), "Received request for linear_plan_path");
-        nav_msgs::msg::Path path_msg;
         RCLCPP_INFO(this->get_logger(), "Planning linear path ...");
         path_msg = generate_linear_path(request->x_origin, request->y_origin, request->z_origin, request->x_goal, request->y_goal, request->z_goal, request->waypoints, request->yaw, request->forward);
         path_publisher_->publish(path_msg);
         response->success = true;
     }
 
-    // Callbacks para los tópicos
-    void origin_callback_pose(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-        RCLCPP_INFO(this->get_logger(), "Received PoseStamped message:");
-        RCLCPP_INFO(this->get_logger(), "Frame ID: %s", msg->header.frame_id.c_str());
-        RCLCPP_INFO(this->get_logger(), "Position - X: %.2f, Y: %.2f, Z: %.2f", 
-                    msg->pose.position.x, 
-                    msg->pose.position.y, 
-                    msg->pose.position.z);
-        RCLCPP_INFO(this->get_logger(), "Orientation - X: %.2f, Y: %.2f, Z: %.2f, W: %.2f", 
-                    msg->pose.orientation.x, 
-                    msg->pose.orientation.y, 
-                    msg->pose.orientation.z, 
-                    msg->pose.orientation.w);
-        // Procesar el mensaje de PoseStamped
-    }
-    void goal_callback_pose(const geometry_msgs::msg::PoseStamped::SharedPtr msg) {
-        RCLCPP_INFO(this->get_logger(), "Received PoseStamped message:");
-        RCLCPP_INFO(this->get_logger(), "Frame ID: %s", msg->header.frame_id.c_str());
-        RCLCPP_INFO(this->get_logger(), "Position - X: %.2f, Y: %.2f, Z: %.2f", 
-                    msg->pose.position.x, 
-                    msg->pose.position.y, 
-                    msg->pose.position.z);
-        RCLCPP_INFO(this->get_logger(), "Orientation - X: %.2f, Y: %.2f, Z: %.2f, W: %.2f", 
-                    msg->pose.orientation.x, 
-                    msg->pose.orientation.y, 
-                    msg->pose.orientation.z, 
-                    msg->pose.orientation.w);
-        // Procesar el mensaje de PoseStamped
-    }
-
     // Punteros de servicio
-    rclcpp::Service<cirtesu_guidance_captain::srv::Mode>::SharedPtr mode_;
-    rclcpp::Service<cirtesu_guidance_captain::srv::LinearPathReq>::SharedPtr linear_path_req_;
+    rclcpp::Service<cirtesu_msg::srv::Mode>::SharedPtr mode_;
+    rclcpp::Service<cirtesu_msg::srv::LinearPathReq>::SharedPtr linear_path_req_;
+    rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr trigger_;
+
+    //punteros de accion
+    rclcpp_action::Client<cirtesu_msg::action::FollowPath>::SharedPtr action_client_;
 
     // punteros de clientes
     rclcpp::Client<bluerov_mav2ros::srv::SetMode>::SharedPtr mav2ros_;
-
-    // Punteros de suscripción
-    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr path_origin_;
-    rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr path_goal_;
 
     // punteros de publicacion
     rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr path_publisher_;
