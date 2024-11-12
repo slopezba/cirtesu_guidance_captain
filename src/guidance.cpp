@@ -36,6 +36,7 @@ public:
 
 private:
     nav_msgs::msg::Path path_msg;
+    float path_tolerance;
     bool change_mode(const std::string& command) {
         auto request = std::make_shared<bluerov_mav2ros::srv::SetMode::Request>();
         if (command == "manual") {
@@ -92,6 +93,7 @@ private:
         // Definir el objetivo del path
         auto goal_msg = cirtesu_msg::action::FollowPath::Goal();
         goal_msg.path = path_msg;
+        goal_msg.tolerance = path_tolerance;
 
         RCLCPP_INFO(this->get_logger(), "Enviando objetivo de path al servidor de acción follow_path...");
 
@@ -108,7 +110,8 @@ private:
     }
     void result_callback(const rclcpp_action::ClientGoalHandle<cirtesu_msg::action::FollowPath>::WrappedResult & result) {
         if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
-            RCLCPP_INFO(this->get_logger(), "El robot completó el seguimiento del path.");
+            RCLCPP_INFO(this->get_logger(), "Path completed.");
+            RCLCPP_INFO(this->get_logger(), "Waiting for a Path ...");
         } else {
             RCLCPP_ERROR(this->get_logger(), "Error en el seguimiento del path.");
         }
@@ -130,6 +133,7 @@ private:
         RCLCPP_INFO(this->get_logger(), "Planning linear path ...");
         path_msg = generate_linear_path(request->x_origin, request->y_origin, request->z_origin, request->x_goal, request->y_goal, request->z_goal, request->waypoints, request->yaw, request->forward);
         path_publisher_->publish(path_msg);
+        path_tolerance= request->tolerance_distance;
         response->success = true;
     }
 

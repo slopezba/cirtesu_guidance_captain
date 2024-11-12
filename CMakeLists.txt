@@ -32,6 +32,9 @@ add_library(path_generator src/path_generator.cpp)
 # Instalar archivos de lanzamiento
 install(DIRECTORY launch/
         DESTINATION share/${PROJECT_NAME}/launch)
+# Instalar archivos de configuracion
+install(DIRECTORY config/
+        DESTINATION share/${PROJECT_NAME}/config)
 
 
 add_executable(guidance src/guidance.cpp src/path_generator.cpp)

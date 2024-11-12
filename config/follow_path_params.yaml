@@ -1,0 +1,9 @@
+bluerov/pilot/follow_path_action_server:
+  ros__parameters:
+    kp: 0.45        # Constante proporcional
+    kp_z: 0.75      # Constante integral
+    max_speed: 1.0  # Velocidad máxima (no mover este parámetro a más de 1.0 a menos de modificar /bluerov_mav2ros/scripts/cmd_vel_map.py)
+    min_speed: 0.3  # Velocidad mínima en el plano XY
+    max_pose_x: 5.5 # Límite en X (5.5 CIRTESU)
+    max_pose_y: 3.5 # Límite en Y (3.5 CIRTESU)
+    max_pose_z: 4.5 # Límite en Z (4.5 CIRTESU)
