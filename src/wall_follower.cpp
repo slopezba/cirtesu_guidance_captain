@@ -10,11 +10,13 @@
 #include <tf2/LinearMath/Quaternion.h>
 #include <tf2/LinearMath/Transform.h>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include "my_package/action/wall_follow.hpp"
+#include <pcl_conversions/pcl_conversions.h>
+#include "cirtesu_msg/action/wall_follow.hpp"
+#include <visualization_msgs/msg/marker.hpp>
 
 class WallFollower : public rclcpp::Node {
 public:
-    using WallFollow = my_package::action::WallFollow;
+    using WallFollow = cirtesu_msg::action::WallFollow;
     using GoalHandleWallFollow = rclcpp_action::ServerGoalHandle<WallFollow>;
 
     WallFollower() : Node("wall_follower") {
@@ -28,13 +30,17 @@ public:
         );
 
         // Suscripción a PointCloud2
+        rclcpp::QoS qos = rclcpp::SensorDataQoS(); 
         point_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/camera/depth/points", 10,
+            "/points", qos,
             std::bind(&WallFollower::point_cloud_callback, this, std::placeholders::_1)
         );
 
         // Publicador de velocidad
-        cmd_vel_pub_ = this->create_publisher<geometry_msgs::msg::Twist>("/cmd_vel", 10);
+        cmd_vel_pub_ = this->create_publisher<geometry_msgs::msg::Twist>("/bluerov/cmd_vel", 10);
+
+        //publicar marker
+        marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/wall_follower/plane_marker", 10);
     }
 
 private:
@@ -42,6 +48,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr point_cloud_sub_;
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
     std::shared_ptr<GoalHandleWallFollow> active_goal_;
+    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
 
     void point_cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
         if (!active_goal_) return;
@@ -66,24 +73,49 @@ private:
             RCLCPP_WARN(this->get_logger(), "No se encontró ninguna pared.");
             return;
         }
+        publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 2.0);
+
+        // Coeficientes del plano detectado
+        double a = coefficients->values[0];
+        double b = coefficients->values[1];
+        double c = coefficients->values[2];
+        double d = coefficients->values[3];
+
+        RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
 
         // Calcular el error de yaw
-        tf2::Vector3 normal(coefficients->values[0], coefficients->values[1], coefficients->values[2]);
+        tf2::Vector3 normal(a, b, c);;
         tf2::Vector3 forward(0.0, 0.0, 1.0);  // Eje z como referencia
         double yaw_error = normal.angle(forward);
 
-        // Feedback del error de yaw
+        // Producto cruzado para determinar el signo
+        tf2::Vector3 cross_product = normal.cross(forward);
+        double sign = (cross_product.y() >= 0) ? 1.0 : -1.0;
+
+        // Ángulo firmado
+        double signed_yaw_error = sign * yaw_error;
+
+        double distance_to_plane = calculate_distance_to_plane(coefficients);
+
+        // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
+
+        // Feedback de los errores
         auto feedback = std::make_shared<WallFollow::Feedback>();
-        feedback->current_yaw_error = yaw_error;
+        feedback->yaw_error = signed_yaw_error;
+        feedback->distance_error = distance_to_plane - 1.0;
         active_goal_->publish_feedback(feedback);
 
         // Control proporcional para ajustar el yaw
-        double Kp_yaw = 0.3;
-        double angular_z = Kp_yaw * yaw_error;
+        double Kp_yaw = -.7;
+        double Kp_distance = 0.5;
+
+        double angular_z = Kp_yaw * signed_yaw_error;
+        double linear_x = Kp_distance * (distance_to_plane - 1.0);  // Velocidad lineal
 
         // Publicar comando de velocidad para ajustar el yaw
         geometry_msgs::msg::Twist cmd_vel_msg;
         cmd_vel_msg.angular.z = angular_z;
+        cmd_vel_msg.linear.x = linear_x;
         cmd_vel_pub_->publish(cmd_vel_msg);
     }
 
@@ -104,6 +136,74 @@ private:
     void handle_accepted(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
         active_goal_ = goal_handle;
     }
+
+    // Calcular la distancia de la cámara al plano
+    double calculate_distance_to_plane(const pcl::ModelCoefficients::Ptr &coefficients) {
+        // Coeficientes del plano
+        double a = coefficients->values[0];
+        double b = coefficients->values[1];
+        double c = coefficients->values[2];
+        double d = coefficients->values[3];
+
+        // Calcular la distancia de la cámara al plano
+        double distance = std::abs(d) / std::sqrt(a * a + b * b + c * c);
+
+        // RCLCPP_INFO(rclcpp::get_logger("WallFollower"), "Distance from camera to plane: %f", distance);
+        return distance;
+    }
+
+    void publish_plane_as_marker(
+        const pcl::ModelCoefficients::Ptr &coefficients,
+        const rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr &marker_pub,
+        const std::string &frame_id = "bluerov/zed_camera_link",
+        float plane_size = 2.0) {
+
+        // Coeficientes del plano
+        double a = coefficients->values[0];
+        double b = coefficients->values[1];
+        double c = coefficients->values[2];
+        double d = coefficients->values[3];
+
+        // Crear un marcador para el plano
+        visualization_msgs::msg::Marker marker;
+        marker.header.frame_id = frame_id;
+        marker.header.stamp = rclcpp::Clock().now();
+        marker.ns = "wall_follower";
+        marker.id = 0;
+        marker.type = visualization_msgs::msg::Marker::TRIANGLE_LIST;
+        marker.action = visualization_msgs::msg::Marker::ADD;
+        marker.scale.x = 1.0;
+        marker.scale.y = 1.0;
+        marker.scale.z = 1.0;
+        marker.color.a = 0.5;
+        marker.color.r = 0.0;
+        marker.color.g = 1.0;
+        marker.color.b = 0.0;
+
+        // Definir los puntos del plano
+        geometry_msgs::msg::Point p1, p2, p3, p4;
+        p1.x = -plane_size; p1.y = -plane_size; p1.z = -(a * p1.x + b * p1.y + d) / c;
+        p2.x = plane_size;  p2.y = -plane_size; p2.z = -(a * p2.x + b * p2.y + d) / c;
+        p3.x = -plane_size; p3.y = plane_size;  p3.z = -(a * p3.x + b * p3.y + d) / c;
+        p4.x = plane_size;  p4.y = plane_size;  p4.z = -(a * p4.x + b * p4.y + d) / c;
+
+        // RCLCPP_INFO(this->get_logger(), "Point p1: x=%f, y=%f, z=%f", p1.x, p1.y, p1.z);
+        // RCLCPP_INFO(this->get_logger(), "Point p2: x=%f, y=%f, z=%f", p2.x, p2.y, p2.z);
+        // RCLCPP_INFO(this->get_logger(), "Point p3: x=%f, y=%f, z=%f", p3.x, p3.y, p3.z);
+        // RCLCPP_INFO(this->get_logger(), "Point p4: x=%f, y=%f, z=%f", p4.x, p4.y, p4.z);
+
+        // Crear triángulos para representar el plano
+        marker.points.push_back(p1);
+        marker.points.push_back(p2);
+        marker.points.push_back(p3);
+        marker.points.push_back(p2);
+        marker.points.push_back(p4);
+        marker.points.push_back(p3);
+
+        // Publicar el marcador
+        marker_pub->publish(marker);
+    }
+
 };
 
 int main(int argc, char ** argv) {
