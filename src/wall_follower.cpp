@@ -64,7 +64,7 @@ private:
         seg.setOptimizeCoefficients(true);
         seg.setModelType(pcl::SACMODEL_PLANE);
         seg.setMethodType(pcl::SAC_RANSAC);
-        seg.setDistanceThreshold(0.1);  // Ajusta según el ruido y la distancia
+        seg.setDistanceThreshold(0.5);  // Ajusta según el ruido y la distancia
 
         seg.setInputCloud(cloud);
         seg.segment(*inliers, *coefficients);
@@ -73,7 +73,6 @@ private:
             RCLCPP_WARN(this->get_logger(), "No se encontró ninguna pared.");
             return;
         }
-        publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 2.0);
 
         // Coeficientes del plano detectado
         double a = coefficients->values[0];
@@ -82,41 +81,51 @@ private:
         double d = coefficients->values[3];
 
         RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
+        double angular_z;
+        double linear_x;
 
-        // Calcular el error de yaw
-        tf2::Vector3 normal(a, b, c);;
-        tf2::Vector3 forward(0.0, 0.0, 1.0);  // Eje z como referencia
-        double yaw_error = normal.angle(forward);
+        if (abs(b) < abs(a) && abs(b) < abs(c)) {
+            publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 2.0);
+            std::cout << "El plano es aproximadamente vertical." << std::endl;
+            // Calcular el error de yaw
+            tf2::Vector3 normal(a, b, c);;
+            tf2::Vector3 forward(0.0, 0.0, 1.0);  // Eje z como referencia
+            double yaw_error = normal.angle(forward);
 
-        // Producto cruzado para determinar el signo
-        tf2::Vector3 cross_product = normal.cross(forward);
-        double sign = (cross_product.y() >= 0) ? 1.0 : -1.0;
+            // Producto cruzado para determinar el signo
+            tf2::Vector3 cross_product = normal.cross(forward);
+            double sign = (cross_product.y() >= 0) ? 1.0 : -1.0;
 
-        // Ángulo firmado
-        double signed_yaw_error = sign * yaw_error;
+            // Ángulo firmado
+            double signed_yaw_error = sign * yaw_error;
 
-        double distance_to_plane = calculate_distance_to_plane(coefficients);
+            double distance_to_plane = calculate_distance_to_plane(coefficients);
 
-        // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
+            // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
 
-        // Feedback de los errores
-        auto feedback = std::make_shared<WallFollow::Feedback>();
-        feedback->yaw_error = signed_yaw_error;
-        feedback->distance_error = distance_to_plane - 1.0;
-        active_goal_->publish_feedback(feedback);
+            // Feedback de los errores
+            auto feedback = std::make_shared<WallFollow::Feedback>();
+            feedback->yaw_error = signed_yaw_error;
+            feedback->distance_error = distance_to_plane - 1.0;
+            active_goal_->publish_feedback(feedback);
 
-        // Control proporcional para ajustar el yaw
-        double Kp_yaw = -.7;
-        double Kp_distance = 0.5;
+            // Control proporcional para ajustar el yaw
+            double Kp_yaw = -.7;
+            double Kp_distance = 0.5;
 
-        double angular_z = Kp_yaw * signed_yaw_error;
-        double linear_x = Kp_distance * (distance_to_plane - 1.0);  // Velocidad lineal
+            angular_z = Kp_yaw * signed_yaw_error;
+            linear_x = Kp_distance * (distance_to_plane - 1.0);  // Velocidad lineal
+        }else{
+            std::cout << "El plano no es aproximadamente vertical. Acercandome un poco ..." << std::endl;
+            angular_z=0;
+            linear_x=0.1;
+        }
 
         // Publicar comando de velocidad para ajustar el yaw
-        geometry_msgs::msg::Twist cmd_vel_msg;
-        cmd_vel_msg.angular.z = angular_z;
-        cmd_vel_msg.linear.x = linear_x;
-        cmd_vel_pub_->publish(cmd_vel_msg);
+            geometry_msgs::msg::Twist cmd_vel_msg;
+            cmd_vel_msg.angular.z = angular_z;
+            cmd_vel_msg.linear.x = linear_x;
+            cmd_vel_pub_->publish(cmd_vel_msg);
     }
 
     // Manejar la recepción del goal
