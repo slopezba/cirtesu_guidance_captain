@@ -13,11 +13,16 @@
 #include <pcl_conversions/pcl_conversions.h>
 #include "cirtesu_msg/action/wall_follow.hpp"
 #include <visualization_msgs/msg/marker.hpp>
+#include "cirtesu_msg/action/distance_traveled.hpp"
+
 
 class WallFollower : public rclcpp::Node {
 public:
     using WallFollow = cirtesu_msg::action::WallFollow;
     using GoalHandleWallFollow = rclcpp_action::ServerGoalHandle<WallFollow>;
+
+    using DistanceTraveled = cirtesu_msg::action::DistanceTraveled; 
+    using GoalHandleDistanceTraveled = rclcpp_action::ClientGoalHandle<DistanceTraveled>;
 
     WallFollower() : Node("wall_follower") {
         // Servidor de acción
@@ -41,6 +46,8 @@ public:
 
         //publicar marker
         marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/wall_follower/plane_marker", 10);
+        // suscripcion action client
+        action_client_ = rclcpp_action::create_client<DistanceTraveled>(this, "/distance_traveled");
     }
 
 private:
@@ -49,7 +56,65 @@ private:
     rclcpp::Publisher<geometry_msgs::msg::Twist>::SharedPtr cmd_vel_pub_;
     std::shared_ptr<GoalHandleWallFollow> active_goal_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
+    rclcpp_action::Client<DistanceTraveled>::SharedPtr action_client_;
+    bool aligned= false;
+    double vertical_range_= .5;
+    double angular_z = 0;
+    double linear_x =0;  
+    // Control proporcional para ajustar el yaw
+    double Kp_yaw = -.6;
+    double Kp_distance = 0.5;
+    double kp_z = 0.5;
 
+    // Ejecutar la inspección completa 
+    void execute(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
+        const auto goal = goal_handle->get_goal();
+        double inspect_h= goal->inspect_h;
+        double inspect_v= goal->inspect_v;
+        double inspect_d= goal->inspect_d;
+        bool call;
+        bool distance_t;
+        // crear la variable de velocidad
+        geometry_msgs::msg::Twist cmd_vel_msg;
+        int vueltas = (inspect_v/vertical_range_)+1;
+
+        // Crear el objetivo
+        auto goal_msg = DistanceTraveled::Goal();
+        goal_msg.distance = inspect_h;  // Configura los campos del mensaje de objetivo
+
+        for (int i = 0; i <= vueltas; i++) {
+            call=true;
+            distance_t =false;
+            RCLCPP_INFO(this->get_logger(), "vuelta= %i", i);
+            while (!distance_t) {
+                if(aligned && call){
+                    // Enviar el objetivo de forma asíncrona
+                    auto send_goal_options = rclcpp_action::Client<DistanceTraveled>::SendGoalOptions();
+                    send_goal_options.result_callback = [this,&distance_t](const GoalHandleDistanceTraveled::WrappedResult & result) {
+                        if (result.code == rclcpp_action::ResultCode::SUCCEEDED) {
+                            RCLCPP_INFO(this->get_logger(), "Acción completada exitosamente.");
+                            distance_t = true;
+                        } else {
+                            RCLCPP_ERROR(this->get_logger(), "Acción fallida o cancelada.");
+                            distance_t = true;
+                        }
+                    };
+                    action_client_->async_send_goal(goal_msg, send_goal_options);
+                    RCLCPP_INFO(this->get_logger(), "Enviando objetivo a la acción /distance_traveled");
+                    call=false;
+                }
+                cmd_vel_msg.angular.z = angular_z;
+                cmd_vel_msg.linear.x = linear_x;
+                if (i % 2 ==0){cmd_vel_msg.linear.y = 0.2;}
+                else{cmd_vel_msg.linear.y = -0.2;}
+                // cmd_vel_msg.linear.z = kp_z * ; //calcular el controlador de altura
+                
+                cmd_vel_pub_->publish(cmd_vel_msg);
+            }
+        }
+    }
+    
+    
     void point_cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
         if (!active_goal_) return;
 
@@ -80,13 +145,12 @@ private:
         double c = coefficients->values[2];
         double d = coefficients->values[3];
 
-        RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
-        double angular_z;
-        double linear_x;
+        // RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
+        double distance_to_plane = 1.0;
+        publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 1.5);
 
-        if (abs(b) < abs(a) && abs(b) < abs(c)) {
-            publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 2.0);
-            std::cout << "El plano es aproximadamente vertical." << std::endl;
+        if (abs(b) < (abs(a)+.3) && abs(b) < abs(c)) {
+            // std::cout << "El plano es aproximadamente vertical." << std::endl;
             // Calcular el error de yaw
             tf2::Vector3 normal(a, b, c);;
             tf2::Vector3 forward(0.0, 0.0, 1.0);  // Eje z como referencia
@@ -99,7 +163,7 @@ private:
             // Ángulo firmado
             double signed_yaw_error = sign * yaw_error;
 
-            double distance_to_plane = calculate_distance_to_plane(coefficients);
+            distance_to_plane = calculate_distance_to_plane(coefficients);
 
             // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
 
@@ -108,24 +172,27 @@ private:
             feedback->yaw_error = signed_yaw_error;
             feedback->distance_error = distance_to_plane - 1.0;
             active_goal_->publish_feedback(feedback);
-
-            // Control proporcional para ajustar el yaw
-            double Kp_yaw = -.7;
-            double Kp_distance = 0.5;
+            
+            //revisar si esta alineado en la posicion inicial
+            if (abs(distance_to_plane - 1.0)< 0.25 && yaw_error < .20){
+                aligned= true;
+                // std::cout << "Robot alinieado con la pared" << std::endl;
+            }
 
             angular_z = Kp_yaw * signed_yaw_error;
             linear_x = Kp_distance * (distance_to_plane - 1.0);  // Velocidad lineal
         }else{
-            std::cout << "El plano no es aproximadamente vertical. Acercandome un poco ..." << std::endl;
-            angular_z=0;
-            linear_x=0.1;
+            std::cout << "El plano no es aproximadamente vertical." << std::endl;
+            if(distance_to_plane < 1.0){
+                std::cout << "Acercandome un poco ..." << std::endl;
+                angular_z=0;
+                linear_x=0.1;
+            }else{
+                std::cout << "Alejandome y girando un poco ..." << std::endl;
+                angular_z= 0.05;
+                linear_x=-0.1;
+            }
         }
-
-        // Publicar comando de velocidad para ajustar el yaw
-            geometry_msgs::msg::Twist cmd_vel_msg;
-            cmd_vel_msg.angular.z = angular_z;
-            cmd_vel_msg.linear.x = linear_x;
-            cmd_vel_pub_->publish(cmd_vel_msg);
     }
 
     // Manejar la recepción del goal
@@ -144,6 +211,9 @@ private:
     // Manejar la aceptación del goal
     void handle_accepted(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
         active_goal_ = goal_handle;
+        std::thread([this, goal_handle]() {
+            this->execute(goal_handle);
+        }).detach();
     }
 
     // Calcular la distancia de la cámara al plano
