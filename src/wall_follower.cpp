@@ -14,6 +14,7 @@
 #include "cirtesu_msg/action/wall_follow.hpp"
 #include <visualization_msgs/msg/marker.hpp>
 #include "cirtesu_msg/action/distance_traveled.hpp"
+#include <nav_msgs/msg/odometry.hpp>
 
 
 class WallFollower : public rclcpp::Node {
@@ -48,6 +49,10 @@ public:
         marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/wall_follower/plane_marker", 10);
         // suscripcion action client
         action_client_ = rclcpp_action::create_client<DistanceTraveled>(this, "/distance_traveled");
+        // Subscripcion topico odometria
+        odom_subscriber_ = this->create_subscription<nav_msgs::msg::Odometry>("/bluerov/navigator/odometry", 10,
+            std::bind(&WallFollower::odom_callback, this, std::placeholders::_1)
+        );
     }
 
 private:
@@ -57,14 +62,22 @@ private:
     std::shared_ptr<GoalHandleWallFollow> active_goal_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
     rclcpp_action::Client<DistanceTraveled>::SharedPtr action_client_;
+    rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscriber_;
+
     bool aligned= false;
     double vertical_range_= .5;
     double angular_z = 0;
-    double linear_x =0;  
+    double linear_x = 0;
+    double linear_y = 0;
+    double linear_z = 0; 
+    double yaw_error = 0; 
     // Control proporcional para ajustar el yaw
     double Kp_yaw = -.6;
     double Kp_distance = 0.5;
     double kp_z = 0.5;
+    double pos_z = 0.0;
+    double z_setpoint= 0.0;
+    bool set_point_flag = false;
 
     // Ejecutar la inspección completa 
     void execute(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
@@ -85,8 +98,9 @@ private:
         for (int i = 0; i <= vueltas; i++) {
             call=true;
             distance_t =false;
-            RCLCPP_INFO(this->get_logger(), "vuelta= %i", i);
+            RCLCPP_INFO(this->get_logger(), "vuelta= %i, z_setpoint= %f", i, z_setpoint);
             while (!distance_t) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 if(aligned && call){
                     // Enviar el objetivo de forma asíncrona
                     auto send_goal_options = rclcpp_action::Client<DistanceTraveled>::SendGoalOptions();
@@ -103,16 +117,35 @@ private:
                     RCLCPP_INFO(this->get_logger(), "Enviando objetivo a la acción /distance_traveled");
                     call=false;
                 }
+
+                linear_z = kp_z * (pos_z - z_setpoint) ; //calcular el controlador de altura
+                double adap_y = 0.2 * (1 - std::clamp(yaw_error , 0.0, 0.2) / 0.2);
+                if (i % 2 ==0){linear_y = 0.1 + adap_y;} // calcular velocidad en y
+                else{linear_y = -0.1 - adap_y;}
+
+                //limitar las velocidades de -1 a 1
+                linear_x = std::clamp(linear_x, -1.0, 1.0);
+                linear_y = std::clamp(linear_y, -0.3, 0.3);
+                linear_z = std::clamp(linear_z, -1.0, 1.0);
+                angular_z = std::clamp(angular_z, -1.0, 1.0);
+
                 cmd_vel_msg.angular.z = angular_z;
                 cmd_vel_msg.linear.x = linear_x;
-                if (i % 2 ==0){cmd_vel_msg.linear.y = 0.2;}
-                else{cmd_vel_msg.linear.y = -0.2;}
-                // cmd_vel_msg.linear.z = kp_z * ; //calcular el controlador de altura
+                cmd_vel_msg.linear.y = linear_y;
+                cmd_vel_msg.linear.z = linear_z;
                 
                 cmd_vel_pub_->publish(cmd_vel_msg);
             }
+            z_setpoint = z_setpoint + vertical_range_;
         }
-    }
+        auto result = std::make_shared<WallFollow::Result>();
+        result->success = true;  // Indica que la acción fue exitosa
+
+        // Marcar la acción como completada
+        goal_handle->succeed(result);
+
+        RCLCPP_INFO(this->get_logger(), "Acción completada con éxito.");
+        }
     
     
     void point_cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
@@ -154,7 +187,7 @@ private:
             // Calcular el error de yaw
             tf2::Vector3 normal(a, b, c);;
             tf2::Vector3 forward(0.0, 0.0, 1.0);  // Eje z como referencia
-            double yaw_error = normal.angle(forward);
+            yaw_error = normal.angle(forward);
 
             // Producto cruzado para determinar el signo
             tf2::Vector3 cross_product = normal.cross(forward);
@@ -171,6 +204,7 @@ private:
             auto feedback = std::make_shared<WallFollow::Feedback>();
             feedback->yaw_error = signed_yaw_error;
             feedback->distance_error = distance_to_plane - 1.0;
+            feedback->z_error = (pos_z - z_setpoint);
             active_goal_->publish_feedback(feedback);
             
             //revisar si esta alineado en la posicion inicial
@@ -194,6 +228,14 @@ private:
             }
         }
     }
+    // Callback de odometria
+    void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
+        pos_z = msg->pose.pose.position.z;
+        if (active_goal_ && set_point_flag) {
+            z_setpoint = msg->pose.pose.position.z;
+            set_point_flag = false;
+        };
+    }
 
     // Manejar la recepción del goal
     rclcpp_action::GoalResponse handle_goal(
@@ -211,6 +253,7 @@ private:
     // Manejar la aceptación del goal
     void handle_accepted(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
         active_goal_ = goal_handle;
+        set_point_flag = true;
         std::thread([this, goal_handle]() {
             this->execute(goal_handle);
         }).detach();
