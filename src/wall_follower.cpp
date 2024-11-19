@@ -11,6 +11,7 @@
 #include <tf2/LinearMath/Transform.h>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <pcl_conversions/pcl_conversions.h>
+#include <pcl/filters/passthrough.h>
 #include "cirtesu_msg/action/wall_follow.hpp"
 #include <visualization_msgs/msg/marker.hpp>
 #include "cirtesu_msg/action/distance_traveled.hpp"
@@ -155,6 +156,20 @@ private:
         pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
         pcl::fromROSMsg(*msg, *cloud);
 
+        // Filtrar la nube de puntos por distancia usando un filtro Passthrough
+        pcl::PointCloud<pcl::PointXYZ>::Ptr filtered_cloud(new pcl::PointCloud<pcl::PointXYZ>);
+        pcl::PassThrough<pcl::PointXYZ> pass;
+        pass.setInputCloud(cloud);
+        pass.setFilterFieldName("z");  // Filtrar en el eje z (distancia desde el origen)
+        pass.setFilterLimits(0.0, 1.6);  // max_distance es un parámetro configurable
+        pass.filter(*filtered_cloud);
+
+        // Si la nube filtrada está vacía, no hay nada que segmentar
+        if (filtered_cloud->empty()) {
+            RCLCPP_WARN(this->get_logger(), "La nube de puntos filtrada está vacía. No se encontró un plano cercano.");
+            return;
+        }
+
         // Segmentar plano con RANSAC para encontrar la pared
         pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
         pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
@@ -164,7 +179,7 @@ private:
         seg.setMethodType(pcl::SAC_RANSAC);
         seg.setDistanceThreshold(0.5);  // Ajusta según el ruido y la distancia
 
-        seg.setInputCloud(cloud);
+        seg.setInputCloud(filtered_cloud);
         seg.segment(*inliers, *coefficients);
 
         if (inliers->indices.empty()) {
