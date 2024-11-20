@@ -16,6 +16,7 @@
 #include <visualization_msgs/msg/marker.hpp>
 #include "cirtesu_msg/action/distance_traveled.hpp"
 #include <nav_msgs/msg/odometry.hpp>
+#include "sensor_msgs/msg/laser_scan.hpp"
 
 
 class WallFollower : public rclcpp::Node {
@@ -54,6 +55,13 @@ public:
         odom_subscriber_ = this->create_subscription<nav_msgs::msg::Odometry>("/bluerov/navigator/odometry", 10,
             std::bind(&WallFollower::odom_callback, this, std::placeholders::_1)
         );
+        // Suscribirse al tópico de LaserScan
+        ping2_left_subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+            "/bluerov/ping2_left", 10, std::bind(&WallFollower::ping2_leftCallback, this, std::placeholders::_1));
+        // Suscribirse al tópico de LaserScan
+        ping2_right_subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+            "/bluerov/ping2_right", 10, std::bind(&WallFollower::ping2_rightCallback, this, std::placeholders::_1));
+        
     }
 
 private:
@@ -64,21 +72,29 @@ private:
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr marker_pub_;
     rclcpp_action::Client<DistanceTraveled>::SharedPtr action_client_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_subscriber_;
+    rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr ping2_left_subscription_;
+    rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr ping2_right_subscription_;
 
     bool aligned= false;
-    double vertical_range_= .5;
+    double vertical_range_= 0.5;
     double angular_z = 0;
     double linear_x = 0;
     double linear_y = 0;
     double linear_z = 0; 
-    double yaw_error = 0; 
+    double yaw_error = 0;
+    double kp_sonar = 0.2; 
+    float signed_yaw_error = 0;
+    double distance_to_plane = 1.0;
     // Control proporcional para ajustar el yaw
-    double Kp_yaw = -.6;
+    double Kp_yaw = -0.2;
     double Kp_distance = 0.5;
     double kp_z = 0.5;
     double pos_z = 0.0;
     double z_setpoint= 0.0;
     bool set_point_flag = false;
+    float ping2_left;
+    float ping2_right;
+    float ping2_avg;
 
     // Ejecutar la inspección completa 
     void execute(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
@@ -119,21 +135,39 @@ private:
                     call=false;
                 }
 
+                // calcular distancia con el sonar
+                ping2_avg = (ping2_left + ping2_right) / 2.0;
+                // calcular error de orientación por sonar y controlador
+                float ping2_error = ping2_left - ping2_right;
+                // calcular promedio de yaw error
+
+                angular_z = Kp_yaw * signed_yaw_error + kp_sonar * ping2_error;
+                linear_x = Kp_distance * ((distance_to_plane + ping2_avg)/2.0 - inspect_d);  // Velocidad lineal
+
+
                 linear_z = kp_z * (pos_z - z_setpoint) ; //calcular el controlador de altura
-                double adap_y = 0.2 * (1 - std::clamp(yaw_error , 0.0, 0.2) / 0.2);
-                if (i % 2 ==0){linear_y = 0.1 + adap_y;} // calcular velocidad en y
-                else{linear_y = -0.1 - adap_y;}
+                double adap_y = 0.2 * (1 - std::clamp(abs(angular_z), 0.0, 0.2) / 0.2);
+                if (i % 2 ==0){linear_y = 0.2 + adap_y;} // calcular velocidad en y
+                else{linear_y = -0.2 - adap_y;}
 
                 //limitar las velocidades de -1 a 1
                 linear_x = std::clamp(linear_x, -1.0, 1.0);
-                linear_y = std::clamp(linear_y, -0.3, 0.3);
+                linear_y = std::clamp(linear_y, -0.4, 0.4);
                 linear_z = std::clamp(linear_z, -1.0, 1.0);
-                angular_z = std::clamp(angular_z, -1.0, 1.0);
+                angular_z = std::clamp((angular_z), -1.0, 1.0);
 
                 cmd_vel_msg.angular.z = angular_z;
                 cmd_vel_msg.linear.x = linear_x;
                 cmd_vel_msg.linear.y = linear_y;
                 cmd_vel_msg.linear.z = linear_z;
+
+                // Feedback de los errores
+                auto feedback = std::make_shared<WallFollow::Feedback>();
+                feedback->yaw_error = signed_yaw_error;
+                feedback->distance_error = (distance_to_plane + ping2_avg)/2.0 - inspect_d;
+                feedback->yaw_sonar_error = ping2_error;
+                feedback->z_error = (pos_z - z_setpoint);
+                active_goal_->publish_feedback(feedback);
                 
                 cmd_vel_pub_->publish(cmd_vel_msg);
             }
@@ -148,7 +182,32 @@ private:
         RCLCPP_INFO(this->get_logger(), "Acción completada con éxito.");
         }
     
-    
+    void ping2_leftCallback(const sensor_msgs::msg::LaserScan::SharedPtr msg)
+    {
+        // Verificar que hay al menos un valor en el vector ranges
+        if (!msg->ranges.empty())
+        {
+            // Obtener el único rango disponible
+            ping2_left = msg->ranges[0];
+        }
+        else
+        {
+            RCLCPP_ERROR(this->get_logger(), "No ranges available in LaserScan message.");
+        }
+    }
+    void ping2_rightCallback(const sensor_msgs::msg::LaserScan::SharedPtr msg)
+    {
+        // Verificar que hay al menos un valor en el vector ranges
+        if (!msg->ranges.empty())
+        {
+            // Obtener el único rango disponible
+            ping2_right = msg->ranges[0];
+        }
+        else
+        {
+            RCLCPP_ERROR(this->get_logger(), "No ranges available in LaserScan message.");
+        }
+    }
     void point_cloud_callback(const sensor_msgs::msg::PointCloud2::SharedPtr msg) {
         if (!active_goal_) return;
 
@@ -161,7 +220,7 @@ private:
         pcl::PassThrough<pcl::PointXYZ> pass;
         pass.setInputCloud(cloud);
         pass.setFilterFieldName("z");  // Filtrar en el eje z (distancia desde el origen)
-        pass.setFilterLimits(0.0, 1.6);  // max_distance es un parámetro configurable
+        pass.setFilterLimits(0.0, ping2_avg + 0.2);  // max_distance es un parámetro configurable
         pass.filter(*filtered_cloud);
 
         // Si la nube filtrada está vacía, no hay nada que segmentar
@@ -194,7 +253,6 @@ private:
         double d = coefficients->values[3];
 
         // RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
-        double distance_to_plane = 1.0;
         publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 1.5);
 
         if (abs(b) < (abs(a)+.3) && abs(b) < abs(c)) {
@@ -209,18 +267,11 @@ private:
             double sign = (cross_product.y() >= 0) ? 1.0 : -1.0;
 
             // Ángulo firmado
-            double signed_yaw_error = sign * yaw_error;
+            signed_yaw_error = sign * yaw_error;
 
             distance_to_plane = calculate_distance_to_plane(coefficients);
 
             // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
-
-            // Feedback de los errores
-            auto feedback = std::make_shared<WallFollow::Feedback>();
-            feedback->yaw_error = signed_yaw_error;
-            feedback->distance_error = distance_to_plane - 1.0;
-            feedback->z_error = (pos_z - z_setpoint);
-            active_goal_->publish_feedback(feedback);
             
             //revisar si esta alineado en la posicion inicial
             if (abs(distance_to_plane - 1.0)< 0.25 && yaw_error < .20){
@@ -228,8 +279,6 @@ private:
                 // std::cout << "Robot alinieado con la pared" << std::endl;
             }
 
-            angular_z = Kp_yaw * signed_yaw_error;
-            linear_x = Kp_distance * (distance_to_plane - 1.0);  // Velocidad lineal
         }else{
             std::cout << "El plano no es aproximadamente vertical." << std::endl;
             if(distance_to_plane < 1.0){

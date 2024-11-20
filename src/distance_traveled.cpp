@@ -64,7 +64,6 @@ private:
         if (!goal_active_ || !last_odom_msg_) {
             return;
         }
-
         const auto &current_position = last_odom_msg_->pose.pose.position;
 
         if (first_message_) {
