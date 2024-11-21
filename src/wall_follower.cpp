@@ -40,7 +40,7 @@ public:
         // Suscripción a PointCloud2
         rclcpp::QoS qos = rclcpp::SensorDataQoS(); 
         point_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/points", qos,
+            "/filtered_points", qos,
             std::bind(&WallFollower::point_cloud_callback, this, std::placeholders::_1)
         );
 
@@ -215,20 +215,6 @@ private:
         pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
         pcl::fromROSMsg(*msg, *cloud);
 
-        // Filtrar la nube de puntos por distancia usando un filtro Passthrough
-        pcl::PointCloud<pcl::PointXYZ>::Ptr filtered_cloud(new pcl::PointCloud<pcl::PointXYZ>);
-        pcl::PassThrough<pcl::PointXYZ> pass;
-        pass.setInputCloud(cloud);
-        pass.setFilterFieldName("z");  // Filtrar en el eje z (distancia desde el origen)
-        pass.setFilterLimits(0.0, ping2_avg + 0.2);  // max_distance es un parámetro configurable
-        pass.filter(*filtered_cloud);
-
-        // Si la nube filtrada está vacía, no hay nada que segmentar
-        if (filtered_cloud->empty()) {
-            RCLCPP_WARN(this->get_logger(), "La nube de puntos filtrada está vacía. No se encontró un plano cercano.");
-            return;
-        }
-
         // Segmentar plano con RANSAC para encontrar la pared
         pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
         pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
@@ -238,7 +224,7 @@ private:
         seg.setMethodType(pcl::SAC_RANSAC);
         seg.setDistanceThreshold(0.5);  // Ajusta según el ruido y la distancia
 
-        seg.setInputCloud(filtered_cloud);
+        seg.setInputCloud(cloud);
         seg.segment(*inliers, *coefficients);
 
         if (inliers->indices.empty()) {
