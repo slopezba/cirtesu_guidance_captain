@@ -22,7 +22,8 @@ public:
             std::bind(&PointCloudFilterNode::point_cloud_callback, this, std::placeholders::_1)
         );
         // Publicador para la nube de puntos filtrada
-        filtered_cloud_publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/filtered_points", 10);
+        filtered_cloud_publisher_ = this->create_publisher<sensor_msgs::msg::PointCloud2>("/filtered_points", rclcpp::SensorDataQoS());
+
 
         RCLCPP_INFO(this->get_logger(), "Point Cloud Filter Node initialized.");
     }

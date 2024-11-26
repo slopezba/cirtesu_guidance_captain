@@ -76,7 +76,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr ping2_right_subscription_;
 
     bool aligned= false;
-    double vertical_range_= 0.5;
+    double vertical_range_= 0.4;
     double angular_z = 0;
     double linear_x = 0;
     double linear_y = 0;
@@ -142,17 +142,17 @@ private:
                 // calcular promedio de yaw error
 
                 angular_z = Kp_yaw * signed_yaw_error + kp_sonar * ping2_error;
-                linear_x = Kp_distance * ((distance_to_plane + ping2_avg)/2.0 - inspect_d);  // Velocidad lineal
+                linear_y = -Kp_distance * ((distance_to_plane + ping2_avg*.833)/2.0 - inspect_d);  // Velocidad lineal
 
 
                 linear_z = kp_z * (pos_z - z_setpoint) ; //calcular el controlador de altura
-                double adap_y = 0.2 * (1 - std::clamp(abs(angular_z), 0.0, 0.2) / 0.2);
-                if (i % 2 ==0){linear_y = 0.2 + adap_y;} // calcular velocidad en y
-                else{linear_y = -0.2 - adap_y;}
+                double adap_x = 0.2 * (1 - std::clamp(abs(angular_z), 0.0, 0.2) / 0.2);
+                if (i % 2 ==0){linear_x = 0.2 + adap_x;} // calcular velocidad en y
+                else{linear_x = -0.2 - adap_x;}
 
                 //limitar las velocidades de -1 a 1
-                linear_x = std::clamp(linear_x, -1.0, 1.0);
-                linear_y = std::clamp(linear_y, -0.4, 0.4);
+                linear_x = std::clamp(linear_x, -0.4, 0.4);
+                linear_y = std::clamp(linear_y, -1.0, 1.0);
                 linear_z = std::clamp(linear_z, -1.0, 1.0);
                 angular_z = std::clamp((angular_z), -1.0, 1.0);
 
@@ -222,7 +222,7 @@ private:
         seg.setOptimizeCoefficients(true);
         seg.setModelType(pcl::SACMODEL_PLANE);
         seg.setMethodType(pcl::SAC_RANSAC);
-        seg.setDistanceThreshold(0.5);  // Ajusta según el ruido y la distancia
+        seg.setDistanceThreshold(0.2);  // Ajusta según el ruido y la distancia
 
         seg.setInputCloud(cloud);
         seg.segment(*inliers, *coefficients);
@@ -238,7 +238,7 @@ private:
         double c = coefficients->values[2];
         double d = coefficients->values[3];
 
-        // RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
+        RCLCPP_INFO(this->get_logger(), "Plane coefficients: a=%f, b=%f, c=%f, d=%f", a, b, c, d);
         publish_plane_as_marker(coefficients, marker_pub_, "bluerov/zed_camera_link", 1.5);
 
         if (abs(b) < (abs(a)+.3) && abs(b) < abs(c)) {
@@ -267,15 +267,7 @@ private:
 
         }else{
             std::cout << "El plano no es aproximadamente vertical." << std::endl;
-            if(distance_to_plane < 1.0){
-                std::cout << "Acercandome un poco ..." << std::endl;
-                angular_z=0;
-                linear_x=0.1;
-            }else{
-                std::cout << "Alejandome y girando un poco ..." << std::endl;
-                angular_z= 0.05;
-                linear_x=-0.1;
-            }
+            distance_to_plane=1.0;
         }
     }
     // Callback de odometria
