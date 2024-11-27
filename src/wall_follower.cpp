@@ -40,7 +40,7 @@ public:
         // Suscripción a PointCloud2
         rclcpp::QoS qos = rclcpp::SensorDataQoS(); 
         point_cloud_sub_ = this->create_subscription<sensor_msgs::msg::PointCloud2>(
-            "/filtered_points", qos,
+            "/points", qos,
             std::bind(&WallFollower::point_cloud_callback, this, std::placeholders::_1)
         );
 
@@ -76,7 +76,7 @@ private:
     rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr ping2_right_subscription_;
 
     bool aligned= false;
-    double vertical_range_= 0.4;
+    double vertical_range_= 0.8;
     double angular_z = 0;
     double linear_x = 0;
     double linear_y = 0;
@@ -88,20 +88,22 @@ private:
     // Control proporcional para ajustar el yaw
     double Kp_yaw = -0.2;
     double Kp_distance = 0.5;
-    double kp_z = 0.5;
+    double kp_z = 1.5;
     double pos_z = 0.0;
     double z_setpoint= 0.0;
     bool set_point_flag = false;
     float ping2_left;
     float ping2_right;
     float ping2_avg;
+    double inspect_d =1.0;
+    float ping2_error=0.0;
 
     // Ejecutar la inspección completa 
     void execute(const std::shared_ptr<GoalHandleWallFollow> goal_handle) {
         const auto goal = goal_handle->get_goal();
         double inspect_h= goal->inspect_h;
         double inspect_v= goal->inspect_v;
-        double inspect_d= goal->inspect_d;
+        inspect_d= goal->inspect_d;
         bool call;
         bool distance_t;
         // crear la variable de velocidad
@@ -138,7 +140,7 @@ private:
                 // calcular distancia con el sonar
                 ping2_avg = (ping2_left + ping2_right) / 2.0;
                 // calcular error de orientación por sonar y controlador
-                float ping2_error = ping2_left - ping2_right;
+                ping2_error = ping2_left - ping2_right;
                 // calcular promedio de yaw error
 
                 angular_z = Kp_yaw * signed_yaw_error + kp_sonar * ping2_error;
@@ -164,7 +166,7 @@ private:
                 // Feedback de los errores
                 auto feedback = std::make_shared<WallFollow::Feedback>();
                 feedback->yaw_error = signed_yaw_error;
-                feedback->distance_error = (distance_to_plane + ping2_avg)/2.0 - inspect_d;
+                feedback->distance_error = (distance_to_plane + ping2_avg * 0.833)/2.0 - inspect_d;
                 feedback->yaw_sonar_error = ping2_error;
                 feedback->z_error = (pos_z - z_setpoint);
                 active_goal_->publish_feedback(feedback);
@@ -215,6 +217,20 @@ private:
         pcl::PointCloud<pcl::PointXYZ>::Ptr cloud(new pcl::PointCloud<pcl::PointXYZ>);
         pcl::fromROSMsg(*msg, *cloud);
 
+        // Filtrar la nube de puntos por distancia usando un filtro Passthrough
+        pcl::PointCloud<pcl::PointXYZ>::Ptr filtered_cloud(new pcl::PointCloud<pcl::PointXYZ>);
+        pcl::PassThrough<pcl::PointXYZ> pass;
+        pass.setInputCloud(cloud);
+        pass.setFilterFieldName("z");  // Filtrar en el eje z (distancia desde el origen)
+        pass.setFilterLimits(0.0, 1.6);  // max_distance es un parámetro configurable
+        pass.filter(*filtered_cloud);
+
+        // Si la nube filtrada está vacía, no hay nada que segmentar
+        if (filtered_cloud->empty()) {
+            RCLCPP_WARN(this->get_logger(), "La nube de puntos filtrada está vacía. No se encontró un plano cercano.");
+            return;
+        }
+
         // Segmentar plano con RANSAC para encontrar la pared
         pcl::ModelCoefficients::Ptr coefficients(new pcl::ModelCoefficients);
         pcl::PointIndices::Ptr inliers(new pcl::PointIndices);
@@ -222,15 +238,17 @@ private:
         seg.setOptimizeCoefficients(true);
         seg.setModelType(pcl::SACMODEL_PLANE);
         seg.setMethodType(pcl::SAC_RANSAC);
-        seg.setDistanceThreshold(0.2);  // Ajusta según el ruido y la distancia
+        seg.setDistanceThreshold(0.5);  // Ajusta según el ruido y la distancia
 
         seg.setInputCloud(cloud);
+        seg.setInputCloud(filtered_cloud);
         seg.segment(*inliers, *coefficients);
 
         if (inliers->indices.empty()) {
             RCLCPP_WARN(this->get_logger(), "No se encontró ninguna pared.");
             return;
         }
+
 
         // Coeficientes del plano detectado
         double a = coefficients->values[0];
@@ -258,17 +276,17 @@ private:
             distance_to_plane = calculate_distance_to_plane(coefficients);
 
             // RCLCPP_INFO(this->get_logger(), "Distance to plane= %f ", distance_to_plane);
-            
-            //revisar si esta alineado en la posicion inicial
-            if (abs(distance_to_plane - 1.0)< 0.25 && yaw_error < .20){
-                aligned= true;
-                // std::cout << "Robot alinieado con la pared" << std::endl;
-            }
 
         }else{
             std::cout << "El plano no es aproximadamente vertical." << std::endl;
             distance_to_plane=1.0;
+            signed_yaw_error = 0.0;
         }
+        //revisar si esta alineado en la posicion inicial
+            if (abs((distance_to_plane + ping2_avg * 0.833)/2.0 - inspect_d)< 0.1 && (yaw_error < .20 || ping2_error < 0.3)){
+                aligned= true;
+                // std::cout << "Robot alinieado con la pared" << std::endl;
+            }
     }
     // Callback de odometria
     void odom_callback(const nav_msgs::msg::Odometry::SharedPtr msg) {
